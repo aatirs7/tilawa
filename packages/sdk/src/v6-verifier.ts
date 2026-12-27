@@ -115,6 +115,12 @@ const QALQALAH_PAIR = new Set(["ق:Q", "Q:ق", "ط:T", "T:ط", "ب:B", "B:ب", "
 const QALQALAH_CHARS = new Set(["Q", "T", "B", "J", "D"]);
 /** How much better `B` fits than plain `ب` on a normally released ayah-final ب (mean of 56 correct ayahs, 21 reciters). */
 const BA_RELEASE_LLR = 9;
+/**
+ * How much better (nats) a word must fit with one consonant said as another for that to be reported, when the pair is
+ * not in the makharij table. `makharij` keeps its high bar for the near sounds of that table; these letters sound
+ * nothing alike, and good recitation does not reach these limits.
+ */
+const SWAP_LLR = { wawFa: 5, attested: 7 };
 const LEXICAL_ALLOPHONE_BASE: Readonly<Record<string, string>> = {
   "ɫ": "ل", "ʀ": "ر", "ŋ": "ن", "ɱ": "م",
   Q: "ق", T: "ط", B: "ب", J: "ج", D: "د",
@@ -196,6 +202,14 @@ function isAttestedLexicalWordSwap(
   if (altKey.length < 2) return false;
   if (ownWordLexicalKeys(index, wi).has(altKey)) return false;
   return knownQuranLexicalKeys(index).has(altKey);
+}
+
+/** A word opening with `و` read with `ف` or the reverse, or a consonant swap that makes another word of the Quran. */
+function swapLimit(index: ReferenceIndex, wi: number, expCh?: string, obsCh?: string, altWordStr?: string): number {
+  if (!expCh || !obsCh || !altWordStr || confusionClass(expCh, obsCh) !== null) return Infinity;
+  const own = index.phonemes[index.words[wi].start];
+  if (own === expCh && altWordStr[0] === obsCh && (expCh + obsCh === "وف" || expCh + obsCh === "فو")) return SWAP_LLR.wawFa;
+  return isAttestedLexicalWordSwap(index, wi, "makharij", expCh, obsCh, altWordStr) ? SWAP_LLR.attested : Infinity;
 }
 
 const MAX_VERIFIER_FRAMES_10MS = 600; // Verifier hard max (6.0 s)
@@ -1442,10 +1456,18 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
             verifierEditRatio: Math.max(editRatio, 1 / Math.max(1, bestExpIds.length)),
             declaredMode: span.declaredMode,
           };
+          let gate = evaluateV6Gate(pClass, features, gateCfg);
+          if (
+            pClass === "makharij" && gate.state !== "confirmed" && signalQuality >= gateCfg.classes.makharij.minSignalQuality &&
+            best.siteLlr >= swapLimit(index, span.wi, best.expCh, best.hypCh, best.altWordStr)
+          ) {
+            // The two spellings were compared directly: their likelihood ratio is the confidence.
+            gate = { state: "confirmed", probability: 1 / (1 + Math.exp(-best.siteLlr)), logit: best.siteLlr, reason: "confirmed" };
+          }
           classResults.push({
             pClass,
             features,
-            gate: evaluateV6Gate(pClass, features, gateCfg),
+            gate,
             expectedToken: best.expCh,
             observedToken: best.hypCh,
             altWordStr: best.altWordStr,
